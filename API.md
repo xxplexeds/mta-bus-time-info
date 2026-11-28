@@ -36,7 +36,7 @@ Route lookup:
   "route": "Q44",
   "vehicles": [
     {
-      "proximity": " approaching",
+      "proximity": "approaching",
       "vehicle": "MTA NYCT_8052",
       "destination": "JAMAICA",
       "stop": "Main St/...",
