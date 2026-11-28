@@ -5,9 +5,11 @@ import io
 import logging
 import os
 import random
+import re
 import sys
 import zipfile
 from collections import OrderedDict
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from threading import Thread
 
 import aiohttp
@@ -15,7 +17,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
-from flask import Flask
+from flask import Flask, jsonify
 
 from service_types import service_type, badge
 from depots import DEPOTS, depot_badge, fleet_number, set_emojis as set_depot_emojis
@@ -60,11 +62,96 @@ ALL_FEEDS = tuple(dict.fromkeys(FEEDS.values()))
 _stop_cache: OrderedDict[str, str] = OrderedDict()
 _route_cache: OrderedDict[str, list[dict]] = OrderedDict()
 _gtfs_lock = asyncio.Lock()
+API_LOOP = None  # Discord's asyncio loop; Flask requests are bridged onto this loop.
+
+
+def run_api_request(coro):
+    """Run an async MTA lookup on the bot loop from a synchronous Flask request."""
+    loop = API_LOOP
+    if loop is None or not loop.is_running():
+        coro.close()
+        return jsonify({"error": "service_unavailable", "message": "The data service is starting up. Try again shortly."}), 503
+
+    future = asyncio.run_coroutine_threadsafe(coro, loop)
+    try:
+        return jsonify(future.result(timeout=45)), 200
+    except FutureTimeoutError:
+        future.cancel()
+        return jsonify({"error": "request_timeout", "message": "The MTA lookup took too long. Please try again."}), 504
+    except RuntimeError as exc:
+        logger.warning("MTA API request unavailable: %s", exc)
+        return jsonify({"error": "service_unavailable", "message": str(exc)}), 503
+    except Exception:
+        logger.exception("Unexpected error while serving an MTA API request")
+        return jsonify({"error": "upstream_error", "message": "The MTA data request could not be completed."}), 502
+
+
+async def api_route_payload(route):
+    vehicles, alerts = await get_route_data(route)
+    return {"route": route, "vehicles": vehicles, "alerts": alerts}
+
+
+async def api_station_payload(stop_id):
+    name, arrivals = await asyncio.gather(get_stop_name(stop_id), get_stop_times(stop_id))
+    return {"stop_id": stop_id, "name": name, "arrivals": arrivals}
+
+
+async def api_bus_number_payload(number):
+    return await get_bus_number_info(number)
+
+
+async def api_route_stops_payload(route):
+    return {"route": route, "patterns": await get_route_stops(route)}
 
 
 @health_app.get("/")
 def health_check():
     return "MTA Bus Time web service is running", 200
+
+
+@health_app.get("/api")
+def api_index():
+    return {
+        "name": "MTA Bus Time API",
+        "version": 1,
+        "endpoints": {
+            "route_buses": "/api/bus/<route>",
+            "bus_number": "/api/bus-number/<number>",
+            "station_arrivals": "/api/station/<stop_id>",
+            "route_stops": "/api/route-stops/<route>",
+        },
+    }, 200
+
+
+@health_app.get("/api/bus/<route>")
+def api_route_buses(route):
+    route = route.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]{1,8}", route):
+        return jsonify({"error": "invalid_route", "message": "Enter a valid MTA bus route, such as Q44 or BxM1."}), 400
+    return run_api_request(api_route_payload(route))
+
+
+@health_app.get("/api/bus-number/<number>")
+def api_bus_number(number):
+    if not number.isdigit() or not 1 <= int(number) <= 99999:
+        return jsonify({"error": "invalid_bus_number", "message": "Enter a numeric fleet number between 1 and 99999."}), 400
+    return run_api_request(api_bus_number_payload(int(number)))
+
+
+@health_app.get("/api/station/<stop_id>")
+def api_station(stop_id):
+    stop_id = stop_id.strip()
+    if not re.fullmatch(r"[A-Za-z0-9_:-]{1,64}", stop_id):
+        return jsonify({"error": "invalid_stop_id", "message": "Enter a valid MTA bus stop ID."}), 400
+    return run_api_request(api_station_payload(stop_id))
+
+
+@health_app.get("/api/route-stops/<route>")
+def api_route_stops(route):
+    route = route.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]{1,8}", route):
+        return jsonify({"error": "invalid_route", "message": "Enter a valid MTA bus route, such as Q44 or BxM1."}), 400
+    return run_api_request(api_route_stops_payload(route))
 
 
 @health_app.get("/status")
@@ -884,6 +971,8 @@ async def bus_number(interaction: discord.Interaction, bus_number: str):
 
 async def run_bot_with_retries():
     """Retry transient Discord/API startup failures with exponential backoff."""
+    global API_LOOP
+    API_LOOP = asyncio.get_running_loop()
     attempt = 0
 
     while True:
