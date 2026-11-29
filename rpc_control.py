@@ -16,7 +16,7 @@ def register(code: str) -> bool:
     if not re.fullmatch(r"[a-f0-9]{24}", code):
         return False
     with _lock:
-        _clients[code] = {"user_id": None, "command": None, "random_bus_enabled": False}
+        _clients[code] = {"user_id": None, "commands": [], "random_bus_enabled": False}
     return True
 
 
@@ -26,9 +26,11 @@ def pair(code: str, user_id: int) -> bool:
         client = _clients.get(code)
         if client is None:
             return False
-        # One companion code can belong to one Discord account only.
+        # A Discord account has one active companion session. Re-pairing replaces stale sessions.
+        for old_code, old_client in list(_clients.items()):
+            if old_code != code and old_client.get("user_id") == int(user_id):
+                _clients.pop(old_code, None)
         client["user_id"] = int(user_id)
-        client["command"] = {"action": "paired"}
         return True
 
 
@@ -37,7 +39,7 @@ def enqueue(user_id: int, command: dict[str, Any]) -> int:
     with _lock:
         for client in _clients.values():
             if client.get("user_id") == int(user_id):
-                client["command"] = dict(command)
+                client.setdefault("commands", []).append(dict(command))
                 if command.get("action") == "set_random_bus":
                     client["random_bus_enabled"] = bool(command.get("enabled"))
                 queued += 1
@@ -56,8 +58,8 @@ def poll(code: str) -> dict[str, Any] | None:
         client = _clients.get(code)
         if client is None:
             return None
-        command = client.get("command")
-        client["command"] = None
+        commands = client.setdefault("commands", [])
+        command = commands.pop(0) if commands else None
         return {"paired": client.get("user_id") is not None, "command": command}
 
 
