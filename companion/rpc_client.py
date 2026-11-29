@@ -161,7 +161,8 @@ def apply_command(command: dict[str, Any], state: dict[str, Any]) -> None:
         state["route"] = str(command.get("route") or "").upper()
         state["bus_number"] = str(command.get("bus_number") or "")
         state["last_stop"] = None
-        state["started"] = time.time()\n        state["last_terminal_bus"] = None
+        state["started"] = time.time()
+        state["last_terminal_bus"] = None
         LOG.info("Now tracking fleet #%s on %s", state["bus_number"], state["route"])
     elif action == "stop":
         state["route"] = None
@@ -189,7 +190,6 @@ def run() -> None:
     next_bus_refresh = 0.0
     route_payload: dict[str, Any] | None = None
     patterns: list[dict[str, Any]] = []
-    last_terminal_bus: str | None = None
 
     LOG.info("Keep Discord desktop open and signed in while this companion runs.")
     while True:
