@@ -42,6 +42,8 @@ def enqueue(user_id: int, command: dict[str, Any]) -> int:
                 client.setdefault("commands", []).append(dict(command))
                 if command.get("action") == "set_random_bus":
                     client["random_bus_enabled"] = bool(command.get("enabled"))
+                elif command.get("action") == "stop":
+                    client["random_bus_enabled"] = False
                 queued += 1
     return queued
 
