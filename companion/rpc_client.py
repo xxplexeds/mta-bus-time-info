@@ -24,7 +24,6 @@ CONFIG_PATH = CONFIG_DIR / "config.json"
 DEFAULT_CONFIG = {
     "discord_app_id": "1550983619089006752",
     "api_base_url": "https://mta-bus-time-info.onrender.com",
-    "route": "Q44",
 }
 POLL_SECONDS = 25
 COMMAND_POLL_SECONDS = 5
@@ -37,14 +36,11 @@ def load_config() -> dict[str, Any]:
         CONFIG_PATH.write_text(json.dumps(DEFAULT_CONFIG, indent=2) + "\n", encoding="utf-8")
         LOG.info("Created default configuration at %s", CONFIG_PATH)
     config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    for key in ("discord_app_id", "api_base_url", "route"):
+    for key in ("discord_app_id", "api_base_url"):
         if not str(config.get(key, "")).strip():
             raise ValueError(f"config.json is missing '{key}'.")
     config["discord_app_id"] = str(config["discord_app_id"]).strip()
     config["api_base_url"] = str(config["api_base_url"]).rstrip("/")
-    config["route"] = str(config["route"]).strip().upper()
-    if not re.fullmatch(r"[A-Z0-9]{1,8}", config["route"]):
-        raise ValueError("route must be an MTA route such as Q44 or BXM1.")
     return config
 
 
@@ -212,6 +208,16 @@ def run() -> None:
                     if exc.response is not None and exc.response.status_code == 404:
                         LOG.warning("The Render session reset. Registering a fresh pairing code.")
                         pairing_code = register_companion(api_base_url)
+                        state.update({"route": None, "bus_number": None, "last_stop": None, "random_bus_enabled": False, "started": None, "last_terminal_bus": None})
+                        if rpc is not None:
+                            try:
+                                rpc.clear()
+                                rpc.close()
+                            except Exception:
+                                pass
+                            rpc = None
+                        route_payload, patterns = None, []
+                        next_bus_refresh = 0
                     else:
                         raise
 
