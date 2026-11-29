@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import sys
 import time
@@ -13,18 +14,28 @@ from pypresence import Presence
 from pypresence.exceptions import DiscordNotFound, PipeClosed, PyPresenceException
 
 ROOT = Path(__file__).resolve().parent
-CONFIG_PATH = ROOT / "config.json"
+if getattr(sys, "frozen", False):
+    CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home())) / "MtaBusRpc"
+else:
+    CONFIG_DIR = ROOT
+CONFIG_PATH = CONFIG_DIR / "config.json"
+DEFAULT_CONFIG = {
+    "discord_app_id": "1550983619089006752",
+    "api_base_url": "https://mta-bus-time-info.onrender.com",
+    "route": "Q44",
+}
 POLL_SECONDS = 25
 LOG = logging.getLogger("mta-rpc")
 
 
 def load_config() -> dict[str, Any]:
     if not CONFIG_PATH.exists():
-        example = ROOT / "config.example.json"
-        raise FileNotFoundError(
-            f"Missing {CONFIG_PATH.name}. Copy {example.name} to config.json "
-            "and set the route you want to display."
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        CONFIG_PATH.write_text(
+            json.dumps(DEFAULT_CONFIG, indent=2) + "\n",
+            encoding="utf-8",
         )
+        LOG.info("Created default configuration at %s", CONFIG_PATH)
     config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     for key in ("discord_app_id", "api_base_url", "route"):
         if not str(config.get(key, "")).strip():
