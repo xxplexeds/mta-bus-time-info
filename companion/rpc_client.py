@@ -80,7 +80,7 @@ def fetch_patterns(api_base_url: str, route: str) -> list[dict[str, Any]]:
 
 
 def vehicle_number(vehicle: dict[str, Any]) -> str | None:
-    match = re.search(r"(\\d+)$", str(vehicle.get("vehicle") or ""))
+    match = re.search(r"(\d+)$", str(vehicle.get("vehicle") or ""))
     return match.group(1) if match else None
 
 
