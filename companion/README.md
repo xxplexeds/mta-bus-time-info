@@ -61,7 +61,8 @@ The matching image must already be uploaded under **Discord Developer Portal →
 
 - Requests \`GET /api/bus/<route>\` from the hosted API.
 - Uses the first live vehicle returned for that route.
-- Displays the route, destination, bus fleet number (when available), status, and stop (when available).
+- Displays the route, destination, bus fleet number (when available), status, and the most recently tracked stop as `Current Stop: <stop>`.
+- Retains the last successfully tracked stop if a later refresh temporarily omits the stop name; it does not label that retained value as a newly observed update.
 - Refreshes every 25 seconds.
 - Does not contain or request the MTA API key.
 - Does not change or interfere with the hosted Discord bot.

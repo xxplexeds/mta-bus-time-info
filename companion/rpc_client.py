@@ -71,19 +71,28 @@ def vehicle_number(vehicle: dict[str, Any]) -> str | None:
     return match.group(1) if match else None
 
 
-def build_presence(route: str, payload: dict[str, Any]) -> dict[str, Any]:
+def build_presence(
+    route: str,
+    payload: dict[str, Any],
+    last_stop: str | None = None,
+) -> dict[str, Any]:
     vehicle = first_vehicle(payload)
     image = asset_key(route)
     if not vehicle:
+        state = "No live buses detected"
+        if last_stop:
+            state += f" • Current Stop: {last_stop}"
         return {
             "details": f"Checking {route} bus service",
-            "state": "No live buses detected",
+            "state": state[:128],
             "large_image": image,
             "large_text": f"MTA {route}",
         }
 
     destination = str(vehicle.get("destination") or "Destination unavailable")
-    stop = str(vehicle.get("stop") or "")
+    stop = str(vehicle.get("stop") or "").strip()
+    if not stop or stop.lower() in {"location unavailable", "unknown"}:
+        stop = last_stop or ""
     status = str(vehicle.get("status") or vehicle.get("proximity") or "In service")
     number = vehicle_number(vehicle)
 
@@ -91,13 +100,15 @@ def build_presence(route: str, payload: dict[str, Any]) -> dict[str, Any]:
     state_parts = []
     if number:
         state_parts.append(f"Bus {number}")
-    state_parts.append(status[:80])
     if stop:
-        state_parts.append(f"Near {stop}"[:100])
+        state_parts.append(f"Current Stop: {stop}"[:100])
+    state = " • ".join(state_parts)
+    if status and len(state) + len(status) + 3 <= 128:
+        state = f"{state} • {status}" if state else status
 
     return {
         "details": details[:128],
-        "state": " • ".join(state_parts)[:128],
+        "state": state[:128],
         "large_image": image,
         "large_text": f"MTA {route}"[:128],
     }
@@ -115,6 +126,7 @@ def run() -> None:
     app_id = config["discord_app_id"]
     api_base_url = config["api_base_url"]
     rpc: Presence | None = None
+    last_stop: str | None = None
 
     LOG.info("Starting MTA Discord RPC for route %s", route)
     LOG.info("Polling %s every %s seconds", api_base_url, POLL_SECONDS)
@@ -127,7 +139,13 @@ def run() -> None:
                 LOG.info("Connected to Discord Rich Presence.")
 
             payload = fetch_route(api_base_url, route)
-            presence = build_presence(route, payload)
+            vehicle = first_vehicle(payload)
+            if vehicle:
+                observed_stop = str(vehicle.get("stop") or "").strip()
+                if observed_stop and observed_stop.lower() not in {"location unavailable", "unknown"}:
+                    last_stop = observed_stop
+
+            presence = build_presence(route, payload, last_stop=last_stop)
             rpc.update(**presence)
             LOG.info("Presence refreshed for %s.", route)
 
