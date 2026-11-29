@@ -16,7 +16,7 @@ def register(code: str) -> bool:
     if not re.fullmatch(r"[a-f0-9]{24}", code):
         return False
     with _lock:
-        _clients[code] = {"user_id": None, "command": None}
+        _clients[code] = {"user_id": None, "command": None, "random_bus_enabled": False}
     return True
 
 
@@ -38,8 +38,16 @@ def enqueue(user_id: int, command: dict[str, Any]) -> int:
         for client in _clients.values():
             if client.get("user_id") == int(user_id):
                 client["command"] = dict(command)
+                if command.get("action") == "set_random_bus":
+                    client["random_bus_enabled"] = bool(command.get("enabled"))
                 queued += 1
     return queued
+
+
+def get_random_bus_setting(user_id: int) -> bool | None:
+    with _lock:
+        matches = [client for client in _clients.values() if client.get("user_id") == int(user_id)]
+        return bool(matches[0].get("random_bus_enabled", False)) if matches else None
 
 
 def poll(code: str) -> dict[str, Any] | None:
