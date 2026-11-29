@@ -100,13 +100,15 @@ def build_presence(
     state_parts = []
     if number:
         state_parts.append(f"Bus {number}")
-    state_parts.append(status[:80])
     if stop:
         state_parts.append(f"Current Stop: {stop}"[:100])
+    state = " • ".join(state_parts)
+    if status and len(state) + len(status) + 3 <= 128:
+        state = f"{state} • {status}" if state else status
 
     return {
         "details": details[:128],
-        "state": " • ".join(state_parts)[:128],
+        "state": state[:128],
         "large_image": image,
         "large_text": f"MTA {route}"[:128],
     }
