@@ -18,7 +18,7 @@ The companion creates its initial configuration automatically under:
 
 %APPDATA%\MtaBusRpc\config.json
 
-The initial route is Q44. The Discord desktop app must be open and signed in for Rich Presence to appear. Python does not need to be installed on the target PC.
+On first launch, the companion displays a temporary pairing code. In Discord, run `/rpc-pair` with that code. Then use `/rpc-bus` to select a route or `/rpc-bus-number` to track a fleet number. `/rpc-bus-end` clears Rich Presence, and `/rpc-random-bus` controls automatic bus changes at the terminal. The Discord desktop app must be open and signed in. Python does not need to be installed on the target PC.\n\nPairings, queued commands, and RPC settings are held only in the running Render process and companion session. They are not written to a database or restored after a restart. If the companion or Render restarts, pair again and choose a new tracking session. The local config file only stores the application ID and API URL.
 
 ## Tagged releases
 
