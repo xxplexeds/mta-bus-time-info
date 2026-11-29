@@ -1,6 +1,7 @@
 name: Build MTA Bus RPC Installer
 
 on:
+  pull_request:
   workflow_dispatch:
   push:
     tags:
