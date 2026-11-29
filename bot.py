@@ -425,7 +425,7 @@ async def get_route_data(route):
                 destination = str(journey.get("DestinationName") or "Destination unavailable")
                 distances = (call.get("Extensions") or {}).get("Distances") or {}
                 proximity = str(distances.get("PresentableDistance") or call.get("ArrivalProximityText") or "")
-                result.append({"proximity": proximity, "vehicle": str(journey.get("VehicleRef") or "bus"), "destination": destination, "stop": str(call.get("StopPointName") or call.get("StopPointRef") or "Location unavailable"), "direction_ref": str(journey.get("DirectionRef") or ""), "status": status(call), "service": service_type(journey.get("PublishedLineName") or journey.get("LineRef"), destination)})
+                result.append({"proximity": proximity, "vehicle": str(journey.get("VehicleRef") or "bus"), "destination": destination, "stop": str(call.get("StopPointName") or call.get("StopPointRef") or "Location unavailable"), "stop_id": str(call.get("StopPointRef") or ""), "direction_ref": str(journey.get("DirectionRef") or ""), "status": status(call), "service": service_type(journey.get("PublishedLineName") or journey.get("LineRef"), destination)})
     try:
         alerts = parse_alerts(payload, route)
     except (AttributeError, TypeError, ValueError, KeyError):
