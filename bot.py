@@ -972,7 +972,7 @@ def is_rpc_local_route(route: str) -> bool:
     return bool(re.fullmatch(r"(?:B|BX|M|Q|S)\\d+[A-Z]?(?:-SBS)?", route)) and not route.startswith(("BXM", "SIM"))
 
 
-@bot.tree.command(name="rpc_pair", description="Pair this Discord account with your Windows RPC companion")
+@bot.tree.command(name="rpc-pair", description="Pair this Discord account with your Windows RPC companion")
 @everywhere
 @app_commands.describe(code="The temporary pairing code shown in the companion window")
 async def rpc_pair(interaction: discord.Interaction, code: str):
@@ -982,7 +982,7 @@ async def rpc_pair(interaction: discord.Interaction, code: str):
     await interaction.response.send_message("Your Windows RPC companion is paired. You can now use the RPC commands.", ephemeral=True)
 
 
-@bot.tree.command(name="rpc_bus", description="Track a randomly selected live bus on an MTA local route")
+@bot.tree.command(name="rpc-bus", description="Track a randomly selected live bus on an MTA local route")
 @everywhere
 @app_commands.describe(bus="The local bus route, for example Q44 or M15")
 async def rpc_bus(interaction: discord.Interaction, bus: str):
@@ -1011,7 +1011,7 @@ async def rpc_bus(interaction: discord.Interaction, bus: str):
     await interaction.followup.send(f"Queued Rich Presence tracking for a random live {route} bus (fleet #{fleet_number(selected['vehicle'])}).", ephemeral=True)
 
 
-@bot.tree.command(name="rpc_bus_number", description="Track a specific live MTA bus fleet number in Rich Presence")
+@bot.tree.command(name="rpc-bus-number", description="Track a specific live MTA bus fleet number in Rich Presence")
 @everywhere
 @app_commands.describe(bus_number="The fleet number, for example 8052")
 async def rpc_bus_number(interaction: discord.Interaction, bus_number: str):
@@ -1040,7 +1040,7 @@ async def rpc_bus_number(interaction: discord.Interaction, bus_number: str):
     await interaction.followup.send(f"Queued Rich Presence tracking for fleet #{raw} on {route}.", ephemeral=True)
 
 
-@bot.tree.command(name="rpc_bus_end", description="Stop and clear your MTA Rich Presence")
+@bot.tree.command(name="rpc-bus-end", description="Stop and clear your MTA Rich Presence")
 @everywhere
 async def rpc_bus_end(interaction: discord.Interaction):
     queued = rpc_control.enqueue(interaction.user.id, {"action": "stop"})
@@ -1050,7 +1050,7 @@ async def rpc_bus_end(interaction: discord.Interaction):
     await interaction.response.send_message("Stop command queued. Rich Presence will clear when your companion receives it.", ephemeral=True)
 
 
-@bot.tree.command(name="rpc_random_bus", description="Automatically switch to another bus on the same route at the terminal")
+@bot.tree.command(name="rpc-random-bus", description="Automatically switch to another bus on the same route at the terminal")
 @everywhere
 @app_commands.describe(enabled="True enables random bus switching; false disables it. Leave empty to view the setting.")
 async def rpc_random_bus(interaction: discord.Interaction, enabled: bool | None = None):
