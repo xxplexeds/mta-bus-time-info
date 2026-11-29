@@ -91,29 +91,45 @@ def find_vehicle(payload: dict[str, Any], number: int | str | None) -> dict[str,
 
 
 def build_presence(route: str, vehicle: dict[str, Any] | None,
-                   last_stop: str | None = None) -> dict[str, Any]:
+                   last_stop: str | None = None, progress: str | None = None,
+                   started: float | None = None) -> dict[str, Any]:
     image = asset_key(route)
     if not vehicle:
-        state = "Waiting for selected bus"
+        parts = ["Waiting for selected bus"]
         if last_stop:
-            state += f" • Current Stop: {last_stop}"
-        return {"details": f"Checking {route} bus service", "state": state[:128],
-                "large_image": image, "large_text": f"MTA {route}"[:128]}
+            parts.append(f"Current Stop: {last_stop}")
+        if progress:
+            parts.append(progress)
+        presence = {"details": f"Checking {route} bus service", "state": " • ".join(parts)[:128],
+                    "large_image": image, "large_text": f"MTA {route}"[:128]}
+    else:
+        destination = str(vehicle.get("destination") or "Destination unavailable")
+        stop = str(vehicle.get("stop") or "").strip()
+        if not stop or stop.lower() in {"location unavailable", "unknown"}:
+            stop = last_stop or ""
+        number = vehicle_number(vehicle)
+        status = str(vehicle.get("status") or vehicle.get("proximity") or "In service")
+        parts = [f"Bus {number}"] if number else []
+        if stop:
+            parts.append(f"Current Stop: {stop}")
+        if progress:
+            parts.append(progress)
+        state = " • ".join(parts) or status
+        if status and len(state) + len(status) + 3 <= 128:
+            state = f"{state} • {status}" if state else status
+        presence = {"details": f"MTA {route} • {destination}"[:128], "state": state[:128],
+                    "large_image": image, "large_text": f"MTA {route}"[:128]}
+    if started is not None:
+        presence["start"] = int(started)
+    return presence
 
-    destination = str(vehicle.get("destination") or "Destination unavailable")
-    stop = str(vehicle.get("stop") or "").strip()
-    if not stop or stop.lower() in {"location unavailable", "unknown"}:
-        stop = last_stop or ""
-    number = vehicle_number(vehicle)
-    status = str(vehicle.get("status") or vehicle.get("proximity") or "In service")
-    parts = [f"Bus {number}"] if number else []
-    if stop:
-        parts.append(f"Current Stop: {stop}"[:100])
-    state = " • ".join(parts) or status
-    if status and len(state) + len(status) + 3 <= 128:
-        state = f"{state} • {status}" if state else status
-    return {"details": f"MTA {route} • {destination}"[:128], "state": state[:128],
-            "large_image": image, "large_text": f"MTA {route}"[:128]}
+
+def progress_text(stops: list[str], index: int | None) -> str | None:
+    if not stops or index is None or len(stops) < 2 or not 0 <= index < len(stops):
+        return None
+    completion = round(index / (len(stops) - 1) * 100)
+    remaining = max(len(stops) - index - 1, 0)
+    return f"{completion}% complete · {remaining} stops left"
 
 
 def stop_index(patterns: list[dict[str, Any]], vehicle: dict[str, Any]) -> tuple[list[str], int | None]:
@@ -146,9 +162,21 @@ def stop_index(patterns: list[dict[str, Any]], vehicle: dict[str, Any]) -> tuple
 
 def register_companion(api_base_url: str) -> str:
     code = secrets.token_hex(12)
-    post_json(f"{api_base_url}/rpc/register", {"code": code})
-    LOG.warning("Temporary pairing code: %s (enter it with /rpc-pair in Discord)", code)
-    return code
+    attempt = 0
+    while True:
+        try:
+            post_json(f"{api_base_url}/rpc/register", {"code": code})
+            LOG.warning("Temporary pairing code: %s (enter it with /rpc-pair in Discord)", code)
+            return code
+        except requests.RequestException as exc:
+            response = getattr(exc, "response", None)
+            status = getattr(response, "status_code", None)
+            if status is not None and status < 500 and status != 429:
+                raise
+            delay = min(5 * (2 ** min(attempt, 4)), 60)
+            attempt += 1
+            LOG.warning("Could not register with the RPC service (%s). Retrying in %ss.", exc, delay)
+            time.sleep(delay)
 
 
 def poll_command(api_base_url: str, code: str) -> dict[str, Any]:
@@ -161,6 +189,7 @@ def apply_command(command: dict[str, Any], state: dict[str, Any]) -> None:
         state["route"] = str(command.get("route") or "").upper()
         state["bus_number"] = str(command.get("bus_number") or "")
         state["last_stop"] = None
+        state["last_progress"] = None
         state["started"] = time.time()
         state["last_terminal_bus"] = None
         LOG.info("Now tracking fleet #%s on %s", state["bus_number"], state["route"])
@@ -168,6 +197,7 @@ def apply_command(command: dict[str, Any], state: dict[str, Any]) -> None:
         state["route"] = None
         state["bus_number"] = None
         state["last_stop"] = None
+        state["last_progress"] = None
         state["random_bus_enabled"] = False
         state["started"] = None
         LOG.info("RPC tracking stopped by Discord command.")
@@ -182,7 +212,7 @@ def run() -> None:
     app_id, api_base_url = config["discord_app_id"], config["api_base_url"]
     rpc: Presence | None = None
     state: dict[str, Any] = {
-        "route": None, "bus_number": None, "last_stop": None,
+        "route": None, "bus_number": None, "last_stop": None, "last_progress": None,
         "random_bus_enabled": False, "started": None, "last_terminal_bus": None,
     }
     pairing_code = register_companion(api_base_url)
@@ -208,7 +238,7 @@ def run() -> None:
                     if exc.response is not None and exc.response.status_code == 404:
                         LOG.warning("The Render session reset. Registering a fresh pairing code.")
                         pairing_code = register_companion(api_base_url)
-                        state.update({"route": None, "bus_number": None, "last_stop": None, "random_bus_enabled": False, "started": None, "last_terminal_bus": None})
+                        state.update({"route": None, "bus_number": None, "last_stop": None, "last_progress": None, "random_bus_enabled": False, "started": None, "last_terminal_bus": None})
                         if rpc is not None:
                             try:
                                 rpc.clear()
@@ -231,6 +261,7 @@ def run() -> None:
                         LOG.warning("Could not refresh route stop patterns: %s", exc)
 
                 vehicle = find_vehicle(route_payload, state["bus_number"])
+                names, index = ([], None)
                 if vehicle:
                     observed = str(vehicle.get("stop") or "").strip()
                     if observed and observed.lower() not in {"location unavailable", "unknown"}:
@@ -243,19 +274,24 @@ def run() -> None:
                                       if isinstance(v, dict) and vehicle_number(v)
                                       and vehicle_number(v) != str(state["bus_number"])]
                         if candidates:
+                            previous_bus = str(state["bus_number"])
                             chosen = random.choice(candidates)  # either direction is allowed
-                            state["last_terminal_bus"] = str(state["bus_number"])
+                            state["last_terminal_bus"] = previous_bus
                             state["bus_number"] = vehicle_number(chosen)
-                            state["last_stop"] = str(chosen.get("stop") or "") or None
+                            vehicle = chosen
+                            observed = str(vehicle.get("stop") or "").strip()
+                            state["last_stop"] = observed or None
+                            names, index = stop_index(patterns, vehicle)
                             LOG.info("Reached terminal; switched to fleet #%s on the same route %s.",
                                      state["bus_number"], state["route"])
-                            vehicle = chosen
-                else:
-                    vehicle = None
+                    current_progress = progress_text(names, index)
+                    if current_progress:
+                        state["last_progress"] = current_progress
                 if rpc is None:
                     rpc = Presence(app_id)
                     rpc.connect()
-                rpc.update(**build_presence(state["route"], vehicle, state["last_stop"]))
+                rpc.update(**build_presence(state["route"], vehicle, state["last_stop"],
+                                             state["last_progress"], state["started"]))
             elif not state["route"] and rpc is not None:
                 rpc.clear()
                 rpc.close()
