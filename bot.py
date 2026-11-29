@@ -969,7 +969,7 @@ async def bus(interaction: discord.Interaction, bus: str):
 
 def is_rpc_local_route(route: str) -> bool:
     route = str(route or "").strip().upper()
-    return bool(re.fullmatch(r"(?:B|BX|M|Q|S)\\d+[A-Z]?(?:-SBS)?", route)) and not route.startswith(("BXM", "SIM"))
+    return bool(re.fullmatch(r"(?:B|BX|M|Q|S)\d+[A-Z]?(?:-SBS)?", route)) and not route.startswith(("BXM", "SIM"))
 
 
 @bot.tree.command(name="rpc-pair", description="Pair this Discord account with your Windows RPC companion")
@@ -1052,8 +1052,12 @@ async def rpc_bus_end(interaction: discord.Interaction):
 
 @bot.tree.command(name="rpc-random-bus", description="Automatically switch to another bus on the same route at the terminal")
 @everywhere
-@app_commands.describe(enabled="True enables random bus switching; false disables it. Leave empty to view the setting.")
-async def rpc_random_bus(interaction: discord.Interaction, enabled: bool | None = None):
+@app_commands.describe(enabled="Choose enabled or disabled. Leave empty to view the setting.")
+@app_commands.choices(enabled=[
+    app_commands.Choice(name="Enabled", value="enabled"),
+    app_commands.Choice(name="Disabled", value="disabled"),
+])
+async def rpc_random_bus(interaction: discord.Interaction, enabled: str | None = None):
     if enabled is None:
         current = rpc_control.get_random_bus_setting(interaction.user.id)
         if current is None:
@@ -1061,11 +1065,11 @@ async def rpc_random_bus(interaction: discord.Interaction, enabled: bool | None 
         else:
             await interaction.response.send_message(f"Automatic same-route bus switching is currently {'enabled' if current else 'disabled'}.", ephemeral=True)
         return
-    queued = rpc_control.enqueue(interaction.user.id, {"action": "set_random_bus", "enabled": enabled})
+    queued = rpc_control.enqueue(interaction.user.id, {"action": "set_random_bus", "enabled": enabled == "enabled"})
     if not queued:
         await interaction.response.send_message("Your companion isn't paired. Run /rpc-pair first.", ephemeral=True)
         return
-    await interaction.response.send_message(f"Automatic same-route bus switching is now {'enabled' if enabled else 'disabled'}.", ephemeral=True)
+    await interaction.response.send_message(f"Automatic same-route bus switching is now {'enabled' if enabled == 'enabled' else 'disabled'}.", ephemeral=True)
 
 
 @bot.tree.command(name="bus_number", description="Look up a bus fleet number and its live trip progress")
