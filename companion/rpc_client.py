@@ -165,7 +165,7 @@ def apply_command(command: dict[str, Any], state: dict[str, Any]) -> None:
         state["route"] = str(command.get("route") or "").upper()
         state["bus_number"] = str(command.get("bus_number") or "")
         state["last_stop"] = None
-        state["started"] = time.time()
+        state["started"] = time.time()\n        state["last_terminal_bus"] = None
         LOG.info("Now tracking fleet #%s on %s", state["bus_number"], state["route"])
     elif action == "stop":
         state["route"] = None
@@ -186,7 +186,7 @@ def run() -> None:
     rpc: Presence | None = None
     state: dict[str, Any] = {
         "route": None, "bus_number": None, "last_stop": None,
-        "random_bus_enabled": False, "started": None,
+        "random_bus_enabled": False, "started": None, "last_terminal_bus": None,
     }
     pairing_code = register_companion(api_base_url)
     next_command_poll = 0.0
@@ -232,13 +232,13 @@ def run() -> None:
                     names, index = stop_index(patterns, vehicle)
                     if (state["random_bus_enabled"] and names and index is not None
                             and index >= len(names) - 1
-                            and last_terminal_bus != state["bus_number"]):
+                            and state["last_terminal_bus"] != state["bus_number"]):
                         candidates = [v for v in route_payload.get("vehicles", [])
                                       if isinstance(v, dict) and vehicle_number(v)
                                       and vehicle_number(v) != str(state["bus_number"])]
                         if candidates:
                             chosen = random.choice(candidates)  # either direction is allowed
-                            last_terminal_bus = str(state["bus_number"])
+                            state["last_terminal_bus"] = str(state["bus_number"])
                             state["bus_number"] = vehicle_number(chosen)
                             state["last_stop"] = str(chosen.get("stop") or "") or None
                             LOG.info("Reached terminal; switched to fleet #%s on the same route %s.",
