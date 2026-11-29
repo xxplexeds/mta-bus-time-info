@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import random
 import re
+import secrets
 import sys
 import time
 from pathlib import Path
@@ -25,16 +27,14 @@ DEFAULT_CONFIG = {
     "route": "Q44",
 }
 POLL_SECONDS = 25
+COMMAND_POLL_SECONDS = 5
 LOG = logging.getLogger("mta-rpc")
 
 
 def load_config() -> dict[str, Any]:
     if not CONFIG_PATH.exists():
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        CONFIG_PATH.write_text(
-            json.dumps(DEFAULT_CONFIG, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        CONFIG_PATH.write_text(json.dumps(DEFAULT_CONFIG, indent=2) + "\n", encoding="utf-8")
         LOG.info("Created default configuration at %s", CONFIG_PATH)
     config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     for key in ("discord_app_id", "api_base_url", "route"):
@@ -49,16 +49,21 @@ def load_config() -> dict[str, Any]:
 
 
 def asset_key(route: str) -> str:
-    """Q44+ -> q44, BxM1 -> bxm1; matches the uploaded Discord asset keys."""
     return re.sub(r"[^a-z0-9]", "", route.lower())
 
 
+def post_json(url: str, payload: dict[str, Any], timeout: int = 12) -> dict[str, Any]:
+    response = requests.post(url, json=payload, timeout=timeout)
+    response.raise_for_status()
+    result = response.json()
+    if not isinstance(result, dict):
+        raise ValueError("The RPC service returned an unexpected response.")
+    return result
+
+
 def fetch_route(api_base_url: str, route: str) -> dict[str, Any]:
-    response = requests.get(
-        f"{api_base_url}/api/bus/{route}",
-        timeout=20,
-        headers={"User-Agent": "MTA-Bus-Time-Discord-RPC/1.0"},
-    )
+    response = requests.get(f"{api_base_url}/api/bus/{route}", timeout=20,
+                            headers={"User-Agent": "MTA-Bus-Time-Discord-RPC/1.0"})
     response.raise_for_status()
     payload = response.json()
     if not isinstance(payload, dict):
@@ -66,99 +71,189 @@ def fetch_route(api_base_url: str, route: str) -> dict[str, Any]:
     return payload
 
 
-def first_vehicle(payload: dict[str, Any]) -> dict[str, Any] | None:
+def fetch_patterns(api_base_url: str, route: str) -> list[dict[str, Any]]:
+    response = requests.get(f"{api_base_url}/api/route-stops/{route}", timeout=35)
+    response.raise_for_status()
+    payload = response.json()
+    patterns = payload.get("patterns", [])
+    return patterns if isinstance(patterns, list) else []
+
+
+def vehicle_number(vehicle: dict[str, Any]) -> str | None:
+    match = re.search(r"(\\d+)$", str(vehicle.get("vehicle") or ""))
+    return match.group(1) if match else None
+
+
+def find_vehicle(payload: dict[str, Any], number: int | str | None) -> dict[str, Any] | None:
     vehicles = payload.get("vehicles")
     if not isinstance(vehicles, list):
         return None
     for vehicle in vehicles:
-        if isinstance(vehicle, dict):
+        if isinstance(vehicle, dict) and vehicle_number(vehicle) == str(number):
             return vehicle
     return None
 
 
-def vehicle_number(vehicle: dict[str, Any]) -> str | None:
-    raw = str(vehicle.get("vehicle") or "")
-    match = re.search(r"(\d+)$", raw)
-    return match.group(1) if match else None
-
-
-def build_presence(
-    route: str,
-    payload: dict[str, Any],
-    last_stop: str | None = None,
-) -> dict[str, Any]:
-    vehicle = first_vehicle(payload)
+def build_presence(route: str, vehicle: dict[str, Any] | None,
+                   last_stop: str | None = None) -> dict[str, Any]:
     image = asset_key(route)
     if not vehicle:
-        state = "No live buses detected"
+        state = "Waiting for selected bus"
         if last_stop:
             state += f" • Current Stop: {last_stop}"
-        return {
-            "details": f"Checking {route} bus service",
-            "state": state[:128],
-            "large_image": image,
-            "large_text": f"MTA {route}",
-        }
+        return {"details": f"Checking {route} bus service", "state": state[:128],
+                "large_image": image, "large_text": f"MTA {route}"[:128]}
 
     destination = str(vehicle.get("destination") or "Destination unavailable")
     stop = str(vehicle.get("stop") or "").strip()
     if not stop or stop.lower() in {"location unavailable", "unknown"}:
         stop = last_stop or ""
-    status = str(vehicle.get("status") or vehicle.get("proximity") or "In service")
     number = vehicle_number(vehicle)
-
-    details = f"MTA {route} • {destination}"
-    state_parts = []
-    if number:
-        state_parts.append(f"Bus {number}")
+    status = str(vehicle.get("status") or vehicle.get("proximity") or "In service")
+    parts = [f"Bus {number}"] if number else []
     if stop:
-        state_parts.append(f"Current Stop: {stop}"[:100])
-    state = " • ".join(state_parts)
+        parts.append(f"Current Stop: {stop}"[:100])
+    state = " • ".join(parts) or status
     if status and len(state) + len(status) + 3 <= 128:
         state = f"{state} • {status}" if state else status
-
-    return {
-        "details": details[:128],
-        "state": state[:128],
-        "large_image": image,
-        "large_text": f"MTA {route}"[:128],
-    }
+    return {"details": f"MTA {route} • {destination}"[:128], "state": state[:128],
+            "large_image": image, "large_text": f"MTA {route}"[:128]}
 
 
-def connect_rpc(app_id: str) -> Presence:
-    rpc = Presence(app_id)
-    rpc.connect()
-    return rpc
+def stop_index(patterns: list[dict[str, Any]], vehicle: dict[str, Any]) -> tuple[list[str], int | None]:
+    stop = str(vehicle.get("stop") or "").strip().lower()
+    destination = str(vehicle.get("destination") or "").strip().lower()
+    stop_id = str(vehicle.get("stop_id") or "").strip()
+    direction = str(vehicle.get("direction_ref") or "")
+    candidates = []
+    for pattern in patterns:
+        ids = pattern.get("stop_ids") or []
+        names = pattern.get("stops") or []
+        index = ids.index(stop_id) if stop_id and stop_id in ids else None
+        if index is None and stop:
+            index = next((i for i, name in enumerate(names)
+                          if str(name).strip().lower() == stop
+                          or str(name).strip().lower() in stop
+                          or stop in str(name).strip().lower()), None)
+        if index is None:
+            continue
+        headsign = str(pattern.get("headsign") or "").lower()
+        score = 2 if destination and (destination in headsign or headsign in destination) else 0
+        if direction and str(pattern.get("direction_id") or "") == direction:
+            score += 1
+        candidates.append((score, names, index))
+    if not candidates:
+        return [], None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1], candidates[0][2]
+
+
+def register_companion(api_base_url: str) -> str:
+    code = secrets.token_hex(12)
+    post_json(f"{api_base_url}/rpc/register", {"code": code})
+    LOG.warning("Temporary pairing code: %s (enter it with /rpc-pair in Discord)", code)
+    return code
+
+
+def poll_command(api_base_url: str, code: str) -> dict[str, Any]:
+    return post_json(f"{api_base_url}/rpc/poll", {"code": code})
+
+
+def apply_command(command: dict[str, Any], state: dict[str, Any]) -> None:
+    action = command.get("action")
+    if action == "track":
+        state["route"] = str(command.get("route") or "").upper()
+        state["bus_number"] = str(command.get("bus_number") or "")
+        state["last_stop"] = None
+        state["started"] = time.time()
+        LOG.info("Now tracking fleet #%s on %s", state["bus_number"], state["route"])
+    elif action == "stop":
+        state["route"] = None
+        state["bus_number"] = None
+        state["last_stop"] = None
+        state["random_bus_enabled"] = False
+        state["started"] = None
+        LOG.info("RPC tracking stopped by Discord command.")
+    elif action == "set_random_bus":
+        state["random_bus_enabled"] = bool(command.get("enabled"))
+        LOG.info("Automatic same-route bus switching %s",
+                 "enabled" if state["random_bus_enabled"] else "disabled")
 
 
 def run() -> None:
     config = load_config()
-    route = config["route"]
-    app_id = config["discord_app_id"]
-    api_base_url = config["api_base_url"]
+    app_id, api_base_url = config["discord_app_id"], config["api_base_url"]
     rpc: Presence | None = None
-    last_stop: str | None = None
+    state: dict[str, Any] = {
+        "route": None, "bus_number": None, "last_stop": None,
+        "random_bus_enabled": False, "started": None,
+    }
+    pairing_code = register_companion(api_base_url)
+    next_command_poll = 0.0
+    next_bus_refresh = 0.0
+    route_payload: dict[str, Any] | None = None
+    patterns: list[dict[str, Any]] = []
+    last_terminal_bus: str | None = None
 
-    LOG.info("Starting MTA Discord RPC for route %s", route)
-    LOG.info("Polling %s every %s seconds", api_base_url, POLL_SECONDS)
-    LOG.info("Keep the Discord desktop app open while this companion runs.")
-
+    LOG.info("Keep Discord desktop open and signed in while this companion runs.")
     while True:
+        now = time.monotonic()
         try:
-            if rpc is None:
-                rpc = connect_rpc(app_id)
-                LOG.info("Connected to Discord Rich Presence.")
+            if now >= next_command_poll:
+                try:
+                    result = poll_command(api_base_url, pairing_code)
+                    command = result.get("command")
+                    if isinstance(command, dict):
+                        apply_command(command, state)
+                        route_payload, patterns = None, []
+                        next_bus_refresh = 0
+                    next_command_poll = now + COMMAND_POLL_SECONDS
+                except requests.HTTPError as exc:
+                    if exc.response is not None and exc.response.status_code == 404:
+                        LOG.warning("The Render session reset. Registering a fresh pairing code.")
+                        pairing_code = register_companion(api_base_url)
+                    else:
+                        raise
 
-            payload = fetch_route(api_base_url, route)
-            vehicle = first_vehicle(payload)
-            if vehicle:
-                observed_stop = str(vehicle.get("stop") or "").strip()
-                if observed_stop and observed_stop.lower() not in {"location unavailable", "unknown"}:
-                    last_stop = observed_stop
+            if state["route"] and now >= next_bus_refresh:
+                route_payload = fetch_route(api_base_url, state["route"])
+                next_bus_refresh = now + POLL_SECONDS
+                if not patterns:
+                    try:
+                        patterns = fetch_patterns(api_base_url, state["route"])
+                    except requests.RequestException as exc:
+                        LOG.warning("Could not refresh route stop patterns: %s", exc)
 
-            presence = build_presence(route, payload, last_stop=last_stop)
-            rpc.update(**presence)
-            LOG.info("Presence refreshed for %s.", route)
+                vehicle = find_vehicle(route_payload, state["bus_number"])
+                if vehicle:
+                    observed = str(vehicle.get("stop") or "").strip()
+                    if observed and observed.lower() not in {"location unavailable", "unknown"}:
+                        state["last_stop"] = observed
+                    names, index = stop_index(patterns, vehicle)
+                    if (state["random_bus_enabled"] and names and index is not None
+                            and index >= len(names) - 1
+                            and last_terminal_bus != state["bus_number"]):
+                        candidates = [v for v in route_payload.get("vehicles", [])
+                                      if isinstance(v, dict) and vehicle_number(v)
+                                      and vehicle_number(v) != str(state["bus_number"])]
+                        if candidates:
+                            chosen = random.choice(candidates)  # either direction is allowed
+                            last_terminal_bus = str(state["bus_number"])
+                            state["bus_number"] = vehicle_number(chosen)
+                            state["last_stop"] = str(chosen.get("stop") or "") or None
+                            LOG.info("Reached terminal; switched to fleet #%s on the same route %s.",
+                                     state["bus_number"], state["route"])
+                            vehicle = chosen
+                else:
+                    vehicle = None
+                if rpc is None:
+                    rpc = Presence(app_id)
+                    rpc.connect()
+                rpc.update(**build_presence(state["route"], vehicle, state["last_stop"]))
+            elif not state["route"] and rpc is not None:
+                rpc.clear()
+                rpc.close()
+                rpc = None
 
         except (DiscordNotFound, PipeClosed, PyPresenceException, OSError) as exc:
             LOG.warning("Discord RPC is unavailable: %s", exc)
@@ -169,12 +264,12 @@ def run() -> None:
                     pass
             rpc = None
         except requests.RequestException as exc:
-            LOG.warning("Could not reach the MTA API: %s", exc)
+            LOG.warning("Could not reach the MTA/RPC service: %s", exc)
         except (ValueError, KeyError, TypeError) as exc:
-            LOG.exception("Invalid MTA API response or configuration: %s", exc)
+            LOG.exception("Invalid MTA/RPC response: %s", exc)
 
         try:
-            time.sleep(POLL_SECONDS)
+            time.sleep(1)
         except KeyboardInterrupt:
             break
 
@@ -188,11 +283,9 @@ def run() -> None:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(message)s",
-        stream=sys.stdout,
-    )
+    logging.basicConfig(level=logging.INFO,
+                        format="%(asctime)s [%(levelname)s] %(message)s",
+                        stream=sys.stdout)
     try:
         run()
     except KeyboardInterrupt:
