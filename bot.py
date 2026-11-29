@@ -17,7 +17,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request
 
 from service_types import service_type, badge
 from depots import DEPOTS, depot_badge, fleet_number, set_emojis as set_depot_emojis
@@ -29,6 +29,7 @@ except ImportError:  # an older route_layout.py without name-based emoji lookup:
     def set_glyph_emojis(emojis):
         return []
 import presets
+import rpc_control
 from service_status import parse_alerts, status_text
 
 logging.basicConfig(
@@ -102,6 +103,23 @@ async def api_bus_number_payload(number):
 
 async def api_route_stops_payload(route):
     return {"route": route, "patterns": await get_route_stops(route)}
+
+
+@health_app.post("/rpc/register")
+def rpc_register():
+    payload = request.get_json(silent=True) or {}
+    if not rpc_control.register(payload.get("code", "")):
+        return jsonify({"error": "invalid_code"}), 400
+    return jsonify({"registered": True}), 200
+
+
+@health_app.post("/rpc/poll")
+def rpc_poll():
+    payload = request.get_json(silent=True) or {}
+    result = rpc_control.poll(payload.get("code", ""))
+    if result is None:
+        return jsonify({"error": "unknown_companion", "message": "This companion code is no longer registered. Restart the companion and pair again."}), 404
+    return jsonify(result), 200
 
 
 @health_app.get("/")
@@ -407,7 +425,7 @@ async def get_route_data(route):
                 destination = str(journey.get("DestinationName") or "Destination unavailable")
                 distances = (call.get("Extensions") or {}).get("Distances") or {}
                 proximity = str(distances.get("PresentableDistance") or call.get("ArrivalProximityText") or "")
-                result.append({"proximity": proximity, "vehicle": str(journey.get("VehicleRef") or "bus"), "destination": destination, "stop": str(call.get("StopPointName") or call.get("StopPointRef") or "Location unavailable"), "direction_ref": str(journey.get("DirectionRef") or ""), "status": status(call), "service": service_type(journey.get("PublishedLineName") or journey.get("LineRef"), destination)})
+                result.append({"proximity": proximity, "vehicle": str(journey.get("VehicleRef") or "bus"), "destination": destination, "stop": str(call.get("StopPointName") or call.get("StopPointRef") or "Location unavailable"), "stop_id": str(call.get("StopPointRef") or ""), "direction_ref": str(journey.get("DirectionRef") or ""), "status": status(call), "service": service_type(journey.get("PublishedLineName") or journey.get("LineRef"), destination)})
     try:
         alerts = parse_alerts(payload, route)
     except (AttributeError, TypeError, ValueError, KeyError):
@@ -946,6 +964,112 @@ async def bus(interaction: discord.Interaction, bus: str):
         await interaction.followup.send(str(exc))
         return
     await interaction.followup.send(view=RouteLayout(route, vehicles, stations, alerts))
+
+
+
+def is_rpc_local_route(route: str) -> bool:
+    route = str(route or "").strip().upper()
+    return bool(re.fullmatch(r"(?:B|BX|M|Q|S)\d+[A-Z]?(?:-SBS)?", route)) and not route.startswith(("BXM", "SIM"))
+
+
+@bot.tree.command(name="rpc-pair", description="Pair this Discord account with your Windows RPC companion")
+@everywhere
+@app_commands.describe(code="The temporary pairing code shown in the companion window")
+async def rpc_pair(interaction: discord.Interaction, code: str):
+    if not rpc_control.pair(code, interaction.user.id):
+        await interaction.response.send_message("That pairing code is invalid or expired. Restart the companion to generate a new code.", ephemeral=True)
+        return
+    await interaction.response.send_message("Your Windows RPC companion is paired. You can now use the RPC commands.", ephemeral=True)
+
+
+@bot.tree.command(name="rpc-bus", description="Track a randomly selected live bus on an MTA local route")
+@everywhere
+@app_commands.describe(bus="The local bus route, for example Q44 or M15")
+async def rpc_bus(interaction: discord.Interaction, bus: str):
+    route = normalize(bus).replace(" ", "").upper()
+    if not is_rpc_local_route(route):
+        await interaction.response.send_message("Choose an MTA local bus route. Express and non-local services aren't supported by this command.", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True)
+    try:
+        vehicles = await get_route_buses(route)
+    except RuntimeError as exc:
+        await interaction.followup.send(str(exc), ephemeral=True)
+        return
+    candidates = [v for v in vehicles if v.get("vehicle") and fleet_number(v.get("vehicle")) is not None]
+    if not candidates:
+        await interaction.followup.send(f"No live buses are currently reporting on {route}.", ephemeral=True)
+        return
+    selected = random.choice(candidates)  # both directions are eligible
+    queued = rpc_control.enqueue(interaction.user.id, {
+        "action": "track", "route": route,
+        "bus_number": int(fleet_number(selected["vehicle"])),
+    })
+    if not queued:
+        await interaction.followup.send("Your companion isn't paired. Run /rpc-pair using the code shown in its window.", ephemeral=True)
+        return
+    await interaction.followup.send(f"Queued Rich Presence tracking for a random live {route} bus (fleet #{fleet_number(selected['vehicle'])}).", ephemeral=True)
+
+
+@bot.tree.command(name="rpc-bus-number", description="Track a specific live MTA bus fleet number in Rich Presence")
+@everywhere
+@app_commands.describe(bus_number="The fleet number, for example 8052")
+async def rpc_bus_number(interaction: discord.Interaction, bus_number: str):
+    raw = str(bus_number).strip()
+    if not raw.isdigit() or not 1 <= int(raw) <= 99999:
+        await interaction.response.send_message("Enter a numeric fleet number between 1 and 99999.", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True)
+    try:
+        info = await get_bus_number_info(int(raw))
+    except RuntimeError as exc:
+        await interaction.followup.send(str(exc), ephemeral=True)
+        return
+    live = info.get("live")
+    if not live:
+        await interaction.followup.send(f"Fleet #{raw} isn't currently reporting a live trip.", ephemeral=True)
+        return
+    route = str(live.get("route") or "").upper()
+    if not is_rpc_local_route(route):
+        await interaction.followup.send("That bus is not operating on a supported local route.", ephemeral=True)
+        return
+    queued = rpc_control.enqueue(interaction.user.id, {"action": "track", "route": route, "bus_number": int(raw)})
+    if not queued:
+        await interaction.followup.send("Your companion isn't paired. Run /rpc-pair using the code shown in its window.", ephemeral=True)
+        return
+    await interaction.followup.send(f"Queued Rich Presence tracking for fleet #{raw} on {route}.", ephemeral=True)
+
+
+@bot.tree.command(name="rpc-bus-end", description="Stop and clear your MTA Rich Presence")
+@everywhere
+async def rpc_bus_end(interaction: discord.Interaction):
+    queued = rpc_control.enqueue(interaction.user.id, {"action": "stop"})
+    if not queued:
+        await interaction.response.send_message("Your companion isn't paired, or it needs to be restarted and paired again.", ephemeral=True)
+        return
+    await interaction.response.send_message("Stop command queued. Rich Presence will clear when your companion receives it.", ephemeral=True)
+
+
+@bot.tree.command(name="rpc-random-bus", description="Automatically switch to another bus on the same route at the terminal")
+@everywhere
+@app_commands.describe(enabled="Choose enabled or disabled. Leave empty to view the setting.")
+@app_commands.choices(enabled=[
+    app_commands.Choice(name="Enabled", value="enabled"),
+    app_commands.Choice(name="Disabled", value="disabled"),
+])
+async def rpc_random_bus(interaction: discord.Interaction, enabled: str | None = None):
+    if enabled is None:
+        current = rpc_control.get_random_bus_setting(interaction.user.id)
+        if current is None:
+            await interaction.response.send_message("Your companion isn't paired. Run /rpc-pair first.", ephemeral=True)
+        else:
+            await interaction.response.send_message(f"Automatic same-route bus switching is currently {'enabled' if current else 'disabled'}.", ephemeral=True)
+        return
+    queued = rpc_control.enqueue(interaction.user.id, {"action": "set_random_bus", "enabled": enabled == "enabled"})
+    if not queued:
+        await interaction.response.send_message("Your companion isn't paired. Run /rpc-pair first.", ephemeral=True)
+        return
+    await interaction.response.send_message(f"Automatic same-route bus switching is now {'enabled' if enabled == 'enabled' else 'disabled'}.", ephemeral=True)
 
 
 @bot.tree.command(name="bus_number", description="Look up a bus fleet number and its live trip progress")
