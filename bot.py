@@ -920,6 +920,13 @@ def everywhere(func):
     return app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)(func)
 
 
+@bot.tree.command(name="affirmation", description="Send an affirmation message")
+@everywhere
+@app_commands.describe(message="The message you want the bot to send")
+async def affirmation(interaction: discord.Interaction, message: str):
+    await interaction.response.send_message(message)
+
+
 @bot.tree.command(name="station", description="Get real-time bus arrival times for an MTA bus stop")
 @everywhere
 @app_commands.describe(station_number="The MTA bus stop number, for example 500003")
